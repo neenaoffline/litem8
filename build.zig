@@ -7,7 +7,7 @@ const sqlite_cflags: []const []const u8 = &.{
     "-DSQLITE_DEFAULT_MEMSTATUS=0", // Disable memory status tracking
     "-DSQLITE_DEFAULT_WAL_SYNCHRONOUS=1", // Normal sync for WAL mode
     "-DSQLITE_LIKE_DOESNT_MATCH_BLOBS", // LIKE doesn't match blobs
-    "-DSQLITE_MAX_EXPR_DEPTH=0", // Unlimited expression depth
+    "-DSQLITE_MAX_EXPR_DEPTH=1000", // Retain SQLite's expression nesting limit
     "-DSQLITE_OMIT_DECLTYPE", // Omit decltype
     "-DSQLITE_OMIT_DEPRECATED", // Omit deprecated features
     "-DSQLITE_OMIT_PROGRESS_CALLBACK", // Omit progress callback
@@ -177,7 +177,9 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    e2e_sqlite_mod.addIncludePath(b.path("deps/sqlite"));
+    if (bundle_sqlite) {
+        e2e_sqlite_mod.addIncludePath(b.path("deps/sqlite"));
+    }
 
     const e2e_test_mod = b.createModule(.{
         .root_source_file = b.path("test/e2e.zig"),
@@ -192,12 +194,16 @@ pub fn build(b: *std.Build) void {
         .root_module = e2e_test_mod,
     });
 
-    // Add SQLite to e2e tests
-    e2e_tests.addCSourceFile(.{
-        .file = b.path("deps/sqlite/sqlite3.c"),
-        .flags = sqlite_cflags,
-    });
-    e2e_tests.addIncludePath(b.path("deps/sqlite"));
+    // Exercise the same SQLite provider as the executable under test.
+    if (bundle_sqlite) {
+        e2e_tests.addCSourceFile(.{
+            .file = b.path("deps/sqlite/sqlite3.c"),
+            .flags = sqlite_cflags,
+        });
+        e2e_tests.addIncludePath(b.path("deps/sqlite"));
+    } else {
+        e2e_tests.root_module.linkSystemLibrary("sqlite3", .{});
+    }
     e2e_tests.linkLibC();
 
     const exe_install_path = b.getInstallPath(.bin, exe.out_filename);

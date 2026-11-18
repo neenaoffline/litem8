@@ -37,10 +37,10 @@ Download from [GitHub Releases](https://github.com/neenaoffline/litem8/releases)
 nix run github:neenaoffline/litem8 -- --help
 
 # Docker
-docker run --rm -v $(pwd):/data ghcr.io/neenaoffline/litem8 \
+docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd):/data" ghcr.io/neenaoffline/litem8 \
   up --db /data/app.db --migrations /data/migrations
 
-# Build from source (requires Zig 0.15.2+)
+# Build from source (tested with Zig 0.15.2)
 git clone https://github.com/neenaoffline/litem8.git
 cd litem8 && zig build -Doptimize=ReleaseSafe
 ./zig-out/bin/litem8 --help
@@ -87,6 +87,21 @@ CREATE TABLE users (
 2. On `up`, litem8 verifies hashes of already-run migrations haven't changed
 3. Each migration runs in a transaction — failure triggers rollback
 4. New migrations must have numbers greater than all previously-run ones (gap detection)
+
+## Development and Security
+
+```sh
+zig build test
+zig build test -Doptimize=ReleaseSafe
+zig build release
+# Requires system SQLite development headers/libraries:
+zig build test -Dbundle-sqlite=false
+```
+
+Static builds bundle SQLite 3.54.1. Dynamic builds use your system SQLite;
+keep it updated separately. Migrations are trusted executable SQL, not sandboxed
+input. See [SECURITY.md](SECURITY.md) for the trust model and maintenance review,
+and [deps/sqlite/README.md](deps/sqlite/README.md) for dependency provenance.
 
 ## License
 

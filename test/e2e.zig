@@ -847,14 +847,13 @@ test "e2e: up - deleting all applied migration files fails verification" {
     try std.testing.expectEqualSlices(u8, database_before, database_after);
 }
 
-test "e2e: hash stored in migrations table" {
+test "e2e: hash stored in migrations table covers untrimmed executed bytes" {
     const allocator = std.testing.allocator;
     var tmp = try TempDir.init(allocator);
     defer tmp.cleanup();
 
-    try tmp.writeMigration("001_create_users.sql",
-        \\CREATE TABLE users (id INTEGER PRIMARY KEY);
-    );
+    const contents = " \nCREATE TABLE users (id INTEGER PRIMARY KEY);\n\t";
+    try tmp.writeMigration("001_create_users.sql", contents);
 
     var result = try runLitem8(allocator, &.{
         "up",
@@ -878,7 +877,9 @@ test "e2e: hash stored in migrations table" {
 
     const hash = stmt.columnText(0);
     try std.testing.expect(hash != null);
-    try std.testing.expectEqual(@as(usize, 64), hash.?.len); // SHA256 = 64 hex chars
+    var expected: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(contents, &expected, .{});
+    try std.testing.expectEqualStrings(&std.fmt.bytesToHex(expected, .lower), hash.?);
 }
 
 // ============================================================================

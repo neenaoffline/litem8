@@ -79,6 +79,13 @@ const MigrationError = error{
 // Hash Utilities
 // ============================================================================
 
+/// Compute SHA256 of the exact bytes that will be executed, before trimming.
+fn computeContentHash(contents: []const u8) [64]u8 {
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(contents, &hash, .{});
+    return std.fmt.bytesToHex(hash, .lower);
+}
+
 /// Compute SHA256 hash of file contents and return as hex string
 fn computeFileHash(allocator: Allocator, file_path: []const u8) ![]const u8 {
     const contents = std.fs.cwd().readFileAlloc(
@@ -90,18 +97,8 @@ fn computeFileHash(allocator: Allocator, file_path: []const u8) ![]const u8 {
     };
     defer allocator.free(contents);
 
-    var hash: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(contents, &hash, .{});
-
-    // Convert to hex string
-    var hex_buf: [64]u8 = undefined;
-    for (hash, 0..) |byte, i| {
-        const hex_chars = "0123456789abcdef";
-        hex_buf[i * 2] = hex_chars[byte >> 4];
-        hex_buf[i * 2 + 1] = hex_chars[byte & 0x0f];
-    }
-
-    return try allocator.dupe(u8, &hex_buf);
+    const hash = computeContentHash(contents);
+    return try allocator.dupe(u8, &hash);
 }
 
 /// Verify that all run migrations have matching hashes with current files
@@ -538,9 +535,9 @@ fn executeMigration(allocator: Allocator, db: *sqlite.Db, migration: Migration, 
     };
     defer std.heap.page_allocator.free(raw_sql);
 
-    // Compute hash of the migration file
-    const hash = try computeFileHash(allocator, migration.path);
-    defer allocator.free(hash);
+    // Hash the same buffer we execute; re-reading the path could record a
+    // different file if it is replaced between reads.
+    const hash = computeContentHash(raw_sql);
 
     // Trim whitespace to avoid issues with empty statements
     const sql = std.mem.trim(u8, raw_sql, " \t\n\r");
@@ -562,7 +559,7 @@ fn executeMigration(allocator: Allocator, db: *sqlite.Db, migration: Migration, 
     };
 
     // Get current timestamp
-    const timestamp = getTimestamp();
+    const timestamp = try getTimestamp();
 
     // Record migration with bound values. The table name was validated during argument parsing.
     const insert_sql = std.fmt.allocPrint(
@@ -575,8 +572,8 @@ fn executeMigration(allocator: Allocator, db: *sqlite.Db, migration: Migration, 
     var insert_stmt = db.prepareDynamic(allocator, insert_sql) catch return MigrationError.SqlExecutionError;
     defer insert_stmt.deinit();
     insert_stmt.bindText(1, migration.name) catch return MigrationError.SqlExecutionError;
-    insert_stmt.bindText(2, timestamp) catch return MigrationError.SqlExecutionError;
-    insert_stmt.bindText(3, hash) catch return MigrationError.SqlExecutionError;
+    insert_stmt.bindText(2, &timestamp) catch return MigrationError.SqlExecutionError;
+    insert_stmt.bindText(3, &hash) catch return MigrationError.SqlExecutionError;
     insert_stmt.exec() catch {
         db.exec("ROLLBACK") catch {};
         return MigrationError.SqlExecutionError;
@@ -588,23 +585,23 @@ fn executeMigration(allocator: Allocator, db: *sqlite.Db, migration: Migration, 
     };
 }
 
-fn getTimestamp() []const u8 {
+fn getTimestamp() ![19]u8 {
     const ts = std.time.timestamp();
     const epoch_secs: std.time.epoch.EpochSeconds = .{ .secs = @intCast(ts) };
     const day_secs = epoch_secs.getDaySeconds();
     const year_day = epoch_secs.getEpochDay().calculateYearDay();
     const month_day = year_day.calculateMonthDay();
 
-    const buf = std.heap.page_allocator.alloc(u8, 19) catch return "1970-01-01 00:00:00";
+    var buf: [19]u8 = undefined;
 
-    _ = std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2}", .{
+    _ = try std.fmt.bufPrint(&buf, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2}", .{
         year_day.year,
         @as(u8, @intFromEnum(month_day.month)),
         month_day.day_index + 1, // Convert 0-indexed to 1-indexed
         day_secs.getHoursIntoDay(),
         day_secs.getMinutesIntoHour(),
         day_secs.getSecondsIntoMinute(),
-    }) catch return "1970-01-01 00:00:00";
+    });
 
     return buf;
 }
@@ -796,6 +793,22 @@ pub fn main() !void {
             std.process.exit(1);
         },
     }
+}
+
+test "content hash includes original whitespace" {
+    try std.testing.expectEqualStrings(
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        &computeContentHash(""),
+    );
+    try std.testing.expect(!std.mem.eql(u8, &computeContentHash("SELECT 1;"), &computeContentHash("SELECT 1;\n")));
+}
+
+test "timestamp is fixed width without allocated storage" {
+    const timestamp = try getTimestamp();
+    try std.testing.expectEqual(@as(usize, 19), timestamp.len);
+    try std.testing.expectEqual(@as(u8, '-'), timestamp[4]);
+    try std.testing.expectEqual(@as(u8, ' '), timestamp[10]);
+    try std.testing.expectEqual(@as(u8, ':'), timestamp[13]);
 }
 
 test "parseMigrationNumber valid cases" {

@@ -128,25 +128,25 @@ pub const Db = struct {
 
     /// Prepare a statement
     pub fn prepare(self: *Db, sql: [:0]const u8) Error!Statement {
+        if (sql.len >= std.math.maxInt(c_int) or std.mem.indexOfScalar(u8, sql, 0) != null) {
+            return Error.InvalidSql;
+        }
         var stmt: ?*c.sqlite3_stmt = null;
         const rc = c.sqlite3_prepare_v2(self.handle, sql.ptr, @intCast(sql.len + 1), &stmt, null);
         if (rc != c.SQLITE_OK) {
             return mapError(rc);
         }
-        return Statement{ .handle = stmt.?, .db = self };
+        return Statement{ .handle = stmt orelse return Error.InvalidSql, .db = self };
     }
 
     /// Prepare a statement from non-null-terminated string
     pub fn prepareDynamic(self: *Db, allocator: Allocator, sql: []const u8) (Error || Allocator.Error)!Statement {
+        if (sql.len >= std.math.maxInt(c_int) or std.mem.indexOfScalar(u8, sql, 0) != null) {
+            return Error.InvalidSql;
+        }
         const sql_z = try allocator.dupeZ(u8, sql);
         defer allocator.free(sql_z);
-
-        var stmt: ?*c.sqlite3_stmt = null;
-        const rc = c.sqlite3_prepare_v2(self.handle, sql_z.ptr, @intCast(sql_z.len + 1), &stmt, null);
-        if (rc != c.SQLITE_OK) {
-            return mapError(rc);
-        }
-        return Statement{ .handle = stmt.?, .db = self };
+        return self.prepare(sql_z);
     }
 
     /// Get last error message
@@ -429,6 +429,16 @@ test "bindText owns values through execution and rebinding" {
     try std.testing.expect(try query.step());
     try std.testing.expectEqualStrings("second", query.columnText(0).?);
     try std.testing.expect(!try query.step());
+}
+
+test "prepare rejects empty statements and embedded NUL bytes" {
+    var db = try Db.open(":memory:", .{});
+    defer db.deinit();
+
+    inline for (.{ "", " \t\n", "-- comment only", "/* comment */", ";", "SELECT 1\x00; SELECT 2" }) |sql| {
+        try std.testing.expectError(Error.InvalidSql, db.prepare(sql));
+        try std.testing.expectError(Error.InvalidSql, db.prepareDynamic(std.testing.allocator, sql));
+    }
 }
 
 test "prepare and execute SELECT" {

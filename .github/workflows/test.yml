@@ -6,62 +6,70 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Linux x86_64
           - os: ubuntu-latest
             name: Linux x86_64
-          # macOS x86_64
-          - os: macos-13
+          - os: macos-15-intel
             name: macOS x86_64
-          # macOS ARM64 (Apple Silicon)
-          - os: macos-14
+          - os: macos-15
             name: macOS ARM64
-          # Windows x86_64
           - os: windows-latest
             name: Windows x86_64
-
     name: Test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Setup Zig
-        uses: goto-bus-stop/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.15.2
-
+      - name: Check formatting
+        run: zig fmt --check build.zig src test
       - name: Build
         run: zig build
-
-      - name: Run unit tests
+      - name: Run tests
         run: zig build test
-
       - name: Verify binary runs
         shell: bash
         run: |
           ./zig-out/bin/litem8 --help || ./zig-out/bin/litem8.exe --help
 
-  # Test cross-compilation works (doesn't run the binaries, just builds them)
+  system-sqlite:
+    name: Test (system SQLite)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.15.2
+      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - run: zig build test -Dbundle-sqlite=false
+
   cross-compile:
     name: Cross-compile check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Setup Zig
-        uses: goto-bus-stop/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.15.2
-
       - name: Build all release targets
         run: zig build release
-
       - name: Verify all binaries exist
         run: |
           test -f zig-out/x86_64-linux-musl-static/litem8
@@ -72,36 +80,43 @@ jobs:
           test -f zig-out/aarch64-macos/litem8
           test -f zig-out/x86_64-windows/litem8.exe
           test -f zig-out/aarch64-windows/litem8.exe
-          echo "All 8 release binaries built successfully"
 
-  # Test Linux ARM64 via QEMU
   test-linux-arm64:
     name: Test (Linux ARM64 via QEMU)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Run tests in ARM64 container
         run: |
           docker run --rm --platform linux/arm64 \
-            -v ${{ github.workspace }}:/build \
+            -v "${{ github.workspace }}:/build" \
             -w /build \
-            debian:bookworm-slim \
-            bash -c '
-              apt-get update && apt-get install -y curl xz-utils
-              
-              # Install Zig
-              curl -fsSL "https://ziglang.org/download/0.15.2/zig-aarch64-linux-0.15.2.tar.xz" -o /tmp/zig.tar.xz
-              tar -xJf /tmp/zig.tar.xz -C /opt
-              export PATH="/opt/zig-aarch64-linux-0.15.2:$PATH"
-              
-              # Build and test
+            debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 \
+            bash -euc '
+              apt-get update && apt-get install -y --no-install-recommends curl xz-utils ca-certificates
+              sh scripts/install-zig.sh aarch64
+              export PATH="/opt/zig:$PATH"
               zig build
               zig build test
               ./zig-out/bin/litem8 --help
-              
-              echo "Linux ARM64 tests passed!"
             '
+
+  docker-smoke:
+    name: Docker smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t litem8:test .
+      - run: docker run --rm litem8:test --help
+      - name: Migrate a mounted database as an unprivileged user
+        run: |
+          mkdir -p smoke/migrations
+          printf 'CREATE TABLE smoke (id INTEGER PRIMARY KEY);\n' > smoke/migrations/001_smoke.sql
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/smoke:/data" litem8:test up --db /data/app.db --migrations /data/migrations
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/smoke:/data" litem8:test status --db /data/app.db --migrations /data/migrations

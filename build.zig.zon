@@ -26,12 +26,13 @@
     // Tracks the earliest Zig version that the package considers to be a
     // supported use case.
     .minimum_zig_version = "0.15.2",
-    // No external dependencies - uses system sqlite3 or bundled source
+    // No Zig package dependencies; SQLite is bundled or provided by the system.
     .dependencies = .{},
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "src",
+        "test",
         "deps",
     },
 }

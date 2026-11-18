@@ -21,7 +21,6 @@
           env = inputs.zig2nix.outputs.zig-env.${system} {
             zig = inputs.zig2nix.outputs.packages.${system}.zig-0_15_2;
           };
-          pkgs = env.pkgs;
         in
         {
           packages = {
@@ -45,6 +44,7 @@
             litem8 = {
               type = "app";
               program = lib.getExe self'.packages.litem8;
+              meta.description = "SQLite migration tool";
             };
             default = self'.apps.litem8;
           };
